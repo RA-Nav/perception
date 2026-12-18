@@ -17,8 +17,8 @@
 //                                                             not with publish_obstacles:=false, e.g. a second instance
 //                                                             running another model, which would clear the obstacles)
 //
-// process_every_n:=n runs the model on one image pair out of n. ~/detections_image is rendered only with show:=true or
-// a subscriber.
+// process_every_n:=n runs the model on one image pair out of n. threads:=n keeps the node on n CPUs (0: all).
+// ~/detections_image is rendered only with show:=true or a subscriber.
 
 #include <array>
 #include <cstdint>

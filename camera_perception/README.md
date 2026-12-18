@@ -144,3 +144,4 @@ the current directory. Closing the window also stops the node.
 | `obstacles_topic` | `/opti_pessi/obstacles` | where the obstacles go |
 | `obstacles_frame` | `odom` | frame of the obstacles; the controller ignores any other |
 | `obstacle_center_offset` | `0.15` | distance from the visible surface to the obstacle centre along the ray [m] |
+| `threads` | `0` | CPUs the node runs on, the last ones of those allowed (`0`: all). Every thread of the process is kept there, ONNX Runtime's pool included (YOLOs-CPP gives it no thread count: it starts min(6, cores) threads, which share these CPUs), to bound the power the detector draws |

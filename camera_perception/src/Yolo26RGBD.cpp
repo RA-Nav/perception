@@ -10,10 +10,13 @@
 #include <stdexcept>
 #include <tuple>
 
+#include <sched.h>
+
 #include <ament_index_cpp/get_package_share_directory.hpp>
 #include <cv_bridge/cv_bridge.hpp>
 #include <geometry_msgs/msg/point_stamped.hpp>
 #include <geometry_msgs/msg/transform_stamped.hpp>
+#include <opencv2/core/utility.hpp>
 #include <opencv2/imgproc.hpp>
 #include <tf2/exceptions.hpp>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
@@ -169,6 +172,36 @@ std::pair<cv::Mat, cv::Mat> render(const cv::Mat& rgb, const cv::Mat& depth, con
   return {rgbVis, view};
 }
 
+/// Keep the threads of the process (the middleware's ones already running too) and every thread started from now on
+/// (ONNX Runtime's pool, OpenCV's) on the last `cpus` CPUs of the ones the process may use. YOLOs-CPP does not pass a
+/// thread count to ONNX Runtime, which starts min(6, cores) threads: they share these CPUs, which bounds the power the
+/// detector draws.
+/// @return the CPUs kept, empty when nothing changed (cpus <= 0, or not fewer than the allowed ones)
+std::vector<int> limitCpus(int cpus) {
+  cpu_set_t allowed;
+  CPU_ZERO(&allowed);
+  if (cpus <= 0 || sched_getaffinity(0, sizeof(allowed), &allowed) != 0 || cpus >= CPU_COUNT(&allowed)) {
+    return {};
+  }
+  std::vector<int> kept;
+  cpu_set_t mask;
+  CPU_ZERO(&mask);
+  for (int cpu = CPU_SETSIZE - 1; cpu >= 0 && static_cast<int>(kept.size()) < cpus; --cpu) {
+    if (CPU_ISSET(cpu, &allowed)) {
+      CPU_SET(cpu, &mask);
+      kept.insert(kept.begin(), cpu);
+    }
+  }
+  if (sched_setaffinity(0, sizeof(mask), &mask) != 0) {
+    return {};
+  }
+  for (const auto& task : std::filesystem::directory_iterator("/proc/self/task")) {
+    sched_setaffinity(std::stoi(task.path().filename().string()), sizeof(mask), &mask);  // a thread that ended: no-op
+  }
+  cv::setNumThreads(cpus);
+  return kept;
+}
+
 std::string join(const std::vector<std::string>& items) {
   std::string out;
   for (const auto& item : items) {
@@ -199,6 +232,20 @@ Yolo26RGBD::Yolo26RGBD() : Node("yolo26_rgbd_detect") {
   // false: no /opti_pessi/obstacles publisher at all (a second instance with another model would clear the obstacles).
   declare_parameter<bool>("publish_obstacles", true);
   declare_parameter<int>("process_every_n", 1);  // run the model on one image pair out of n
+  // CPUs the node may run on (0: all of them), to bound the power the detector draws; see limitCpus
+  declare_parameter<int>("threads", 0);
+
+  const int threads = static_cast<int>(get_parameter("threads").as_int());
+  const std::vector<int> cpus = limitCpus(threads);
+  if (!cpus.empty()) {
+    std::vector<std::string> names;
+    for (const int cpu : cpus) {
+      names.push_back(std::to_string(cpu));
+    }
+    RCLCPP_INFO(get_logger(), "running on CPUs %s", join(names).c_str());
+  } else if (threads > 0) {
+    RCLCPP_WARN(get_logger(), "threads:=%d not applied: no more CPUs than that, or the affinity could not be set", threads);
+  }
 
   const std::string model = resolveWeightsPath(get_parameter("model").as_string());
   loadModel(model, resolveWeightsPath(get_parameter("labels").as_string()), get_parameter("use_gpu").as_bool());
